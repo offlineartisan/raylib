@@ -2254,10 +2254,14 @@ void ImageBlurGaussian(Image *image, int blurSize)
     Color *pixels = LoadImageColors(*image);
 
     // Loop switches between pixelsCopy1 and pixelsCopy2
-    Vector4 *pixelsCopy1 = (Vector4 *)RL_CALLOC(image->height*image->width, sizeof(Vector4));
-    Vector4 *pixelsCopy2 = (Vector4 *)RL_CALLOC(image->height*image->width, sizeof(Vector4));
+    int width = image->width;
+    int height = image->height;
+    size_t pixelCount = (size_t)width*(size_t)height;
+    Vector4 *pixelsCopy1 = (Vector4 *)RL_MALLOC(pixelCount*sizeof(Vector4));
+    Vector4 *pixelsCopy2 = (Vector4 *)RL_MALLOC(pixelCount*sizeof(Vector4));
+    Vector4 *colSums = (Vector4 *)RL_MALLOC((size_t)width*sizeof(Vector4));
 
-    for (int i = 0; i < (image->height*image->width); i++)
+    for (size_t i = 0; i < pixelCount; i++)
     {
         pixelsCopy1[i].x = pixels[i].r;
         pixelsCopy1[i].y = pixels[i].g;
@@ -2266,103 +2270,213 @@ void ImageBlurGaussian(Image *image, int blurSize)
     }
 
     // NOTE: Clamped radii cannot exceed image dimensions, preventing signed overflow in window bounds
-    int blurX = (blurSize < image->width)? blurSize : image->width;
-    int blurY = (blurSize < image->height)? blurSize : image->height;
+    int blurX = (blurSize < width)? blurSize : width;
+    int blurY = (blurSize < height)? blurSize : height;
+    int fastHoriz = (blurX < (width - blurX));
+    float invFullX = fastHoriz? (1.0f/(float)(2*blurX + 1)) : 0.0f;
 
     // Repeated convolution of rectangular window signal by itself converges to a gaussian distribution
     for (int j = 0; j < GAUSSIAN_BLUR_ITERATIONS; j++)
     {
         // Horizontal motion blur
-        for (int row = 0; row < image->height; row++)
+        for (int row = 0; row < height; row++)
         {
+            const Vector4 *srcRow = pixelsCopy1 + (size_t)row*(size_t)width;
+            Vector4 *dstRow = pixelsCopy2 + (size_t)row*(size_t)width;
             float avgR = 0.0f;
             float avgG = 0.0f;
             float avgB = 0.0f;
             float avgAlpha = 0.0f;
             int convolutionSize = blurX;
 
-            for (int i = 0; i < convolutionSize; i++)
+            for (int i = 0; i < blurX; i++)
             {
-                avgR += pixelsCopy1[row*image->width + i].x;
-                avgG += pixelsCopy1[row*image->width + i].y;
-                avgB += pixelsCopy1[row*image->width + i].z;
-                avgAlpha += pixelsCopy1[row*image->width + i].w;
+                avgR += srcRow[i].x;
+                avgG += srcRow[i].y;
+                avgB += srcRow[i].z;
+                avgAlpha += srcRow[i].w;
             }
 
-            for (int x = 0; x < image->width; x++)
+            if (fastHoriz)
             {
-                if (x > blurX)
-                {
-                    avgR -= pixelsCopy1[row*image->width + (x - blurX - 1)].x;
-                    avgG -= pixelsCopy1[row*image->width + (x - blurX - 1)].y;
-                    avgB -= pixelsCopy1[row*image->width + (x - blurX - 1)].z;
-                    avgAlpha -= pixelsCopy1[row*image->width + (x - blurX - 1)].w;
-                    convolutionSize--;
-                }
+                int midEnd = width - blurX;
+                int x = 0;
 
-                if (x < (image->width - blurX))
+                // Left border: window grows from blurX + 1 to 2*blurX + 1
+                for (; x <= blurX; x++)
                 {
-                    avgR += pixelsCopy1[row*image->width + (x + blurX)].x;
-                    avgG += pixelsCopy1[row*image->width + (x + blurX)].y;
-                    avgB += pixelsCopy1[row*image->width + (x + blurX)].z;
-                    avgAlpha += pixelsCopy1[row*image->width + (x + blurX)].w;
+                    avgR += srcRow[x + blurX].x;
+                    avgG += srcRow[x + blurX].y;
+                    avgB += srcRow[x + blurX].z;
+                    avgAlpha += srcRow[x + blurX].w;
                     convolutionSize++;
+
+                    float invConv = 1.0f/(float)convolutionSize;
+                    dstRow[x].x = avgR*invConv;
+                    dstRow[x].y = avgG*invConv;
+                    dstRow[x].z = avgB*invConv;
+                    dstRow[x].w = avgAlpha*invConv;
                 }
 
-                pixelsCopy2[row*image->width + x].x = avgR/convolutionSize;
-                pixelsCopy2[row*image->width + x].y = avgG/convolutionSize;
-                pixelsCopy2[row*image->width + x].z = avgB/convolutionSize;
-                pixelsCopy2[row*image->width + x].w = avgAlpha/convolutionSize;
+                // Interior: constant window size 2*blurX + 1 with hoisted reciprocal
+                for (; x < midEnd; x++)
+                {
+                    avgR = (avgR - srcRow[x - blurX - 1].x) + srcRow[x + blurX].x;
+                    avgG = (avgG - srcRow[x - blurX - 1].y) + srcRow[x + blurX].y;
+                    avgB = (avgB - srcRow[x - blurX - 1].z) + srcRow[x + blurX].z;
+                    avgAlpha = (avgAlpha - srcRow[x - blurX - 1].w) + srcRow[x + blurX].w;
+
+                    dstRow[x].x = avgR*invFullX;
+                    dstRow[x].y = avgG*invFullX;
+                    dstRow[x].z = avgB*invFullX;
+                    dstRow[x].w = avgAlpha*invFullX;
+                }
+
+                // Right border: window shrinks from 2*blurX down to blurX + 1
+                for (; x < width; x++)
+                {
+                    avgR -= srcRow[x - blurX - 1].x;
+                    avgG -= srcRow[x - blurX - 1].y;
+                    avgB -= srcRow[x - blurX - 1].z;
+                    avgAlpha -= srcRow[x - blurX - 1].w;
+                    convolutionSize--;
+
+                    float invConv = 1.0f/(float)convolutionSize;
+                    dstRow[x].x = avgR*invConv;
+                    dstRow[x].y = avgG*invConv;
+                    dstRow[x].z = avgB*invConv;
+                    dstRow[x].w = avgAlpha*invConv;
+                }
+            }
+            else
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    if (x > blurX)
+                    {
+                        avgR -= srcRow[x - blurX - 1].x;
+                        avgG -= srcRow[x - blurX - 1].y;
+                        avgB -= srcRow[x - blurX - 1].z;
+                        avgAlpha -= srcRow[x - blurX - 1].w;
+                        convolutionSize--;
+                    }
+
+                    if (x < (width - blurX))
+                    {
+                        avgR += srcRow[x + blurX].x;
+                        avgG += srcRow[x + blurX].y;
+                        avgB += srcRow[x + blurX].z;
+                        avgAlpha += srcRow[x + blurX].w;
+                        convolutionSize++;
+                    }
+
+                    float invConv = 1.0f/(float)convolutionSize;
+                    dstRow[x].x = avgR*invConv;
+                    dstRow[x].y = avgG*invConv;
+                    dstRow[x].z = avgB*invConv;
+                    dstRow[x].w = avgAlpha*invConv;
+                }
             }
         }
 
-        // Vertical motion blur
-        for (int col = 0; col < image->width; col++)
+        // Vertical motion blur (row-major streaming column accumulators for sequential cache access)
+        memset(colSums, 0, (size_t)width*sizeof(Vector4));
+        for (int i = 0; i < blurY; i++)
         {
-            float avgR = 0.0f;
-            float avgG = 0.0f;
-            float avgB = 0.0f;
-            float avgAlpha = 0.0f;
-            int convolutionSize = blurY;
-
-            for (int i = 0; i < convolutionSize; i++)
+            const Vector4 *srcRow = pixelsCopy2 + (size_t)i*(size_t)width;
+            for (int col = 0; col < width; col++)
             {
-                avgR += pixelsCopy2[i*image->width + col].x;
-                avgG += pixelsCopy2[i*image->width + col].y;
-                avgB += pixelsCopy2[i*image->width + col].z;
-                avgAlpha += pixelsCopy2[i*image->width + col].w;
+                colSums[col].x += srcRow[col].x;
+                colSums[col].y += srcRow[col].y;
+                colSums[col].z += srcRow[col].z;
+                colSums[col].w += srcRow[col].w;
             }
+        }
 
-            for (int y = 0; y < image->height; y++)
+        int convolutionSize = blurY;
+        for (int y = 0; y < height; y++)
+        {
+            int hasSub = (y > blurY);
+            int hasAdd = (y < (height - blurY));
+            if (hasSub) convolutionSize--;
+            if (hasAdd) convolutionSize++;
+
+            float invConv = 1.0f/(float)convolutionSize;
+            Vector4 *dstRow = pixelsCopy1 + (size_t)y*(size_t)width;
+
+            if (hasSub && hasAdd)
             {
-                if (y > blurY)
+                const Vector4 *subRow = pixelsCopy2 + (size_t)(y - blurY - 1)*(size_t)width;
+                const Vector4 *addRow = pixelsCopy2 + (size_t)(y + blurY)*(size_t)width;
+                for (int col = 0; col < width; col++)
                 {
-                    avgR -= pixelsCopy2[(y - blurY - 1)*image->width + col].x;
-                    avgG -= pixelsCopy2[(y - blurY - 1)*image->width + col].y;
-                    avgB -= pixelsCopy2[(y - blurY - 1)*image->width + col].z;
-                    avgAlpha -= pixelsCopy2[(y - blurY - 1)*image->width + col].w;
-                    convolutionSize--;
+                    float r = (colSums[col].x - subRow[col].x) + addRow[col].x;
+                    float g = (colSums[col].y - subRow[col].y) + addRow[col].y;
+                    float b = (colSums[col].z - subRow[col].z) + addRow[col].z;
+                    float a = (colSums[col].w - subRow[col].w) + addRow[col].w;
+                    colSums[col].x = r;
+                    colSums[col].y = g;
+                    colSums[col].z = b;
+                    colSums[col].w = a;
+                    dstRow[col].x = r*invConv;
+                    dstRow[col].y = g*invConv;
+                    dstRow[col].z = b*invConv;
+                    dstRow[col].w = a*invConv;
                 }
-
-                if (y < (image->height - blurY))
+            }
+            else if (hasAdd)
+            {
+                const Vector4 *addRow = pixelsCopy2 + (size_t)(y + blurY)*(size_t)width;
+                for (int col = 0; col < width; col++)
                 {
-                    avgR += pixelsCopy2[(y + blurY)*image->width + col].x;
-                    avgG += pixelsCopy2[(y + blurY)*image->width + col].y;
-                    avgB += pixelsCopy2[(y + blurY)*image->width + col].z;
-                    avgAlpha += pixelsCopy2[(y + blurY)*image->width + col].w;
-                    convolutionSize++;
+                    float r = colSums[col].x + addRow[col].x;
+                    float g = colSums[col].y + addRow[col].y;
+                    float b = colSums[col].z + addRow[col].z;
+                    float a = colSums[col].w + addRow[col].w;
+                    colSums[col].x = r;
+                    colSums[col].y = g;
+                    colSums[col].z = b;
+                    colSums[col].w = a;
+                    dstRow[col].x = r*invConv;
+                    dstRow[col].y = g*invConv;
+                    dstRow[col].z = b*invConv;
+                    dstRow[col].w = a*invConv;
                 }
-
-                pixelsCopy1[y*image->width + col].x = avgR/convolutionSize;
-                pixelsCopy1[y*image->width + col].y = avgG/convolutionSize;
-                pixelsCopy1[y*image->width + col].z = avgB/convolutionSize;
-                pixelsCopy1[y*image->width + col].w = avgAlpha/convolutionSize;
+            }
+            else if (hasSub)
+            {
+                const Vector4 *subRow = pixelsCopy2 + (size_t)(y - blurY - 1)*(size_t)width;
+                for (int col = 0; col < width; col++)
+                {
+                    float r = colSums[col].x - subRow[col].x;
+                    float g = colSums[col].y - subRow[col].y;
+                    float b = colSums[col].z - subRow[col].z;
+                    float a = colSums[col].w - subRow[col].w;
+                    colSums[col].x = r;
+                    colSums[col].y = g;
+                    colSums[col].z = b;
+                    colSums[col].w = a;
+                    dstRow[col].x = r*invConv;
+                    dstRow[col].y = g*invConv;
+                    dstRow[col].z = b*invConv;
+                    dstRow[col].w = a*invConv;
+                }
+            }
+            else
+            {
+                for (int col = 0; col < width; col++)
+                {
+                    dstRow[col].x = colSums[col].x*invConv;
+                    dstRow[col].y = colSums[col].y*invConv;
+                    dstRow[col].z = colSums[col].z*invConv;
+                    dstRow[col].w = colSums[col].w*invConv;
+                }
             }
         }
     }
 
     // Reverse premultiply
-    for (int i = 0; i < (image->width)*(image->height); i++)
+    for (size_t i = 0; i < pixelCount; i++)
     {
         if (pixelsCopy1[i].w < 0.5f)
         {
@@ -2373,10 +2487,10 @@ void ImageBlurGaussian(Image *image, int blurSize)
         }
         else
         {
-            float alpha = pixelsCopy1[i].w/255.0f;
-            float r = pixelsCopy1[i].x/alpha;
-            float g = pixelsCopy1[i].y/alpha;
-            float b = pixelsCopy1[i].z/alpha;
+            float invAlpha = 255.0f/pixelsCopy1[i].w;
+            float r = pixelsCopy1[i].x*invAlpha;
+            float g = pixelsCopy1[i].y*invAlpha;
+            float b = pixelsCopy1[i].z*invAlpha;
             float a = pixelsCopy1[i].w;
             if (r < 0.0f) r = 0.0f;
             if (r > 255.0f) r = 255.0f;
@@ -2396,6 +2510,7 @@ void ImageBlurGaussian(Image *image, int blurSize)
     RL_FREE(image->data);
     RL_FREE(pixelsCopy1);
     RL_FREE(pixelsCopy2);
+    RL_FREE(colSums);
 
     image->data = pixels;
     image->format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
