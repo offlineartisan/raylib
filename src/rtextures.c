@@ -2247,7 +2247,7 @@ void ImageAlphaPremultiply(Image *image)
 void ImageBlurGaussian(Image *image, int blurSize)
 {
     // Security check to avoid program crash
-    if ((image->data == NULL) || (image->width == 0) || (image->height == 0)) return;
+    if ((image == NULL) || (image->data == NULL) || (image->width <= 0) || (image->height <= 0) || (blurSize <= 0)) return;
 
     ImageAlphaPremultiply(image);
 
@@ -2265,6 +2265,10 @@ void ImageBlurGaussian(Image *image, int blurSize)
         pixelsCopy1[i].w = pixels[i].a;
     }
 
+    // NOTE: Clamped radii cannot exceed image dimensions, preventing signed overflow in window bounds
+    int blurX = (blurSize < image->width)? blurSize : image->width;
+    int blurY = (blurSize < image->height)? blurSize : image->height;
+
     // Repeated convolution of rectangular window signal by itself converges to a gaussian distribution
     for (int j = 0; j < GAUSSIAN_BLUR_ITERATIONS; j++)
     {
@@ -2275,8 +2279,7 @@ void ImageBlurGaussian(Image *image, int blurSize)
             float avgG = 0.0f;
             float avgB = 0.0f;
             float avgAlpha = 0.0f;
-            // NOTE: Initial window can not go past the end of the row
-            int convolutionSize = (blurSize < image->width)? blurSize : image->width;
+            int convolutionSize = blurX;
 
             for (int i = 0; i < convolutionSize; i++)
             {
@@ -2288,21 +2291,21 @@ void ImageBlurGaussian(Image *image, int blurSize)
 
             for (int x = 0; x < image->width; x++)
             {
-                if (x-blurSize-1 >= 0)
+                if (x > blurX)
                 {
-                    avgR -= pixelsCopy1[row*image->width + x-blurSize-1].x;
-                    avgG -= pixelsCopy1[row*image->width + x-blurSize-1].y;
-                    avgB -= pixelsCopy1[row*image->width + x-blurSize-1].z;
-                    avgAlpha -= pixelsCopy1[row*image->width + x-blurSize-1].w;
+                    avgR -= pixelsCopy1[row*image->width + (x - blurX - 1)].x;
+                    avgG -= pixelsCopy1[row*image->width + (x - blurX - 1)].y;
+                    avgB -= pixelsCopy1[row*image->width + (x - blurX - 1)].z;
+                    avgAlpha -= pixelsCopy1[row*image->width + (x - blurX - 1)].w;
                     convolutionSize--;
                 }
 
-                if (x+blurSize < image->width)
+                if (x < (image->width - blurX))
                 {
-                    avgR += pixelsCopy1[row*image->width + x+blurSize].x;
-                    avgG += pixelsCopy1[row*image->width + x+blurSize].y;
-                    avgB += pixelsCopy1[row*image->width + x+blurSize].z;
-                    avgAlpha += pixelsCopy1[row*image->width + x+blurSize].w;
+                    avgR += pixelsCopy1[row*image->width + (x + blurX)].x;
+                    avgG += pixelsCopy1[row*image->width + (x + blurX)].y;
+                    avgB += pixelsCopy1[row*image->width + (x + blurX)].z;
+                    avgAlpha += pixelsCopy1[row*image->width + (x + blurX)].w;
                     convolutionSize++;
                 }
 
@@ -2320,8 +2323,7 @@ void ImageBlurGaussian(Image *image, int blurSize)
             float avgG = 0.0f;
             float avgB = 0.0f;
             float avgAlpha = 0.0f;
-            // NOTE: Initial window can not go past the end of the column
-            int convolutionSize = (blurSize < image->height)? blurSize : image->height;
+            int convolutionSize = blurY;
 
             for (int i = 0; i < convolutionSize; i++)
             {
@@ -2333,27 +2335,28 @@ void ImageBlurGaussian(Image *image, int blurSize)
 
             for (int y = 0; y < image->height; y++)
             {
-                if (y-blurSize-1 >= 0)
+                if (y > blurY)
                 {
-                    avgR -= pixelsCopy2[(y-blurSize-1)*image->width + col].x;
-                    avgG -= pixelsCopy2[(y-blurSize-1)*image->width + col].y;
-                    avgB -= pixelsCopy2[(y-blurSize-1)*image->width + col].z;
-                    avgAlpha -= pixelsCopy2[(y-blurSize-1)*image->width + col].w;
+                    avgR -= pixelsCopy2[(y - blurY - 1)*image->width + col].x;
+                    avgG -= pixelsCopy2[(y - blurY - 1)*image->width + col].y;
+                    avgB -= pixelsCopy2[(y - blurY - 1)*image->width + col].z;
+                    avgAlpha -= pixelsCopy2[(y - blurY - 1)*image->width + col].w;
                     convolutionSize--;
                 }
-                if (y+blurSize < image->height)
+
+                if (y < (image->height - blurY))
                 {
-                    avgR += pixelsCopy2[(y+blurSize)*image->width + col].x;
-                    avgG += pixelsCopy2[(y+blurSize)*image->width + col].y;
-                    avgB += pixelsCopy2[(y+blurSize)*image->width + col].z;
-                    avgAlpha += pixelsCopy2[(y+blurSize)*image->width + col].w;
+                    avgR += pixelsCopy2[(y + blurY)*image->width + col].x;
+                    avgG += pixelsCopy2[(y + blurY)*image->width + col].y;
+                    avgB += pixelsCopy2[(y + blurY)*image->width + col].z;
+                    avgAlpha += pixelsCopy2[(y + blurY)*image->width + col].w;
                     convolutionSize++;
                 }
 
-                pixelsCopy1[y*image->width + col].x = (unsigned char) (avgR/convolutionSize);
-                pixelsCopy1[y*image->width + col].y = (unsigned char) (avgG/convolutionSize);
-                pixelsCopy1[y*image->width + col].z = (unsigned char) (avgB/convolutionSize);
-                pixelsCopy1[y*image->width + col].w = (unsigned char) (avgAlpha/convolutionSize);
+                pixelsCopy1[y*image->width + col].x = avgR/convolutionSize;
+                pixelsCopy1[y*image->width + col].y = avgG/convolutionSize;
+                pixelsCopy1[y*image->width + col].z = avgB/convolutionSize;
+                pixelsCopy1[y*image->width + col].w = avgAlpha/convolutionSize;
             }
         }
     }
@@ -2361,20 +2364,31 @@ void ImageBlurGaussian(Image *image, int blurSize)
     // Reverse premultiply
     for (int i = 0; i < (image->width)*(image->height); i++)
     {
-        if (pixelsCopy1[i].w == 0.0f)
+        if (pixelsCopy1[i].w < 0.5f)
         {
             pixels[i].r = 0;
             pixels[i].g = 0;
             pixels[i].b = 0;
             pixels[i].a = 0;
         }
-        else if (pixelsCopy1[i].w <= 255.0f)
+        else
         {
             float alpha = pixelsCopy1[i].w/255.0f;
-            pixels[i].r = (unsigned char)fminf(pixelsCopy1[i].x/alpha, 255.0);
-            pixels[i].g = (unsigned char)fminf(pixelsCopy1[i].y/alpha, 255.0);
-            pixels[i].b = (unsigned char)fminf(pixelsCopy1[i].z/alpha, 255.0);
-            pixels[i].a = (unsigned char) pixelsCopy1[i].w;
+            float r = pixelsCopy1[i].x/alpha;
+            float g = pixelsCopy1[i].y/alpha;
+            float b = pixelsCopy1[i].z/alpha;
+            float a = pixelsCopy1[i].w;
+            if (r < 0.0f) r = 0.0f;
+            if (r > 255.0f) r = 255.0f;
+            if (g < 0.0f) g = 0.0f;
+            if (g > 255.0f) g = 255.0f;
+            if (b < 0.0f) b = 0.0f;
+            if (b > 255.0f) b = 255.0f;
+            if (a > 255.0f) a = 255.0f;
+            pixels[i].r = (unsigned char)(r + 0.5f);
+            pixels[i].g = (unsigned char)(g + 0.5f);
+            pixels[i].b = (unsigned char)(b + 0.5f);
+            pixels[i].a = (unsigned char)(a + 0.5f);
         }
     }
 
